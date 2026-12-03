@@ -1,8 +1,6 @@
 # claude-review-public
 
-The Claude PR review used by Wealthica's **public** repositories. A public repository can't call a workflow that lives in a private one, so this repository holds a public copy of our internal review workflow. The internal workflow is the source of truth, and this copy is synced from it when the review changes.
-
-It only runs for Wealthica repositories: the Anthropic federation rule behind it accepts nothing else.
+The Claude PR review used by Wealthica's **public** repositories.
 
 ## Turn it on in a public Wealthica repository
 
@@ -25,3 +23,11 @@ jobs:
 ```
 
 Repository-specific review rules go in that repository's `REVIEW.md` and `CLAUDE.md`.
+
+## Labels
+
+- `skip-review`: no automatic review for this PR.
+- `claude-review`: review now, including drafts and docs-only PRs. Removed after the run.
+- `claude-blocker-accepted`: a developer's sign-off on the latest BLOCKER/MAJOR findings (explain why in a PR comment).
+
+The `Claude review / blockers` status fails while the latest review has a BLOCKER or MAJOR, unless signed off. It fails open when a review does not complete.
