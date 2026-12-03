@@ -1,72 +1,8 @@
 name: Claude review
 
-# Claude PR review for Wealthica's PUBLIC repositories (WP-1128).
-#
-# This is the public copy of Wealthica's internal review workflow, kept here
-# only because a public repository cannot call a workflow that lives in a
-# private one. The internal workflow is the source of truth; this copy is
-# synced from it when the review changes.
-#
-# A public Wealthica repository turns it on with one small file,
-# `.github/workflows/claude-review.yml`:
-#
-#   name: Claude review
-#   on:
-#     pull_request:
-#       types: [opened, synchronize, ready_for_review, reopened, labeled, unlabeled]
-#   jobs:
-#     review:
-#       uses: wealthica/claude-review-public/.github/workflows/claude-review.yml@main
-#       permissions:
-#         contents: read
-#         pull-requests: write
-#         issues: write
-#         id-token: write
-#         statuses: write
-#
-# Repo-specific rules go in that repository's `REVIEW.md` and `CLAUDE.md`.
-#
-# Every review is posted as a NEW PR review ("Claude review #N · commit
-# abc1234") and earlier ones are never edited, so the PR timeline keeps one
-# review per push: risk level, what the change does, severity-tagged
-# highlights, and the few places a human should look at. Claude only returns
-# the review text; the "Post review" step posts it, so Claude has no tool to
-# post, edit, approve or request changes. It does not comment line by line and
-# does not push anything.
-#
-# Labels (created in the calling repository by the gate job if missing):
-# - `skip-review`: no automatic review for this PR.
-# - `claude-review`: review now, on demand. Works on drafts, on docs-only PRs,
-#   on release PRs and on PRs labelled `skip-review`. The label is removed
-#   after the run, so add it again for another review.
-# - `claude-blocker-accepted`: a developer's sign-off on the latest findings.
-#
-# Automatic reviews are skipped for drafts, dependabot branches, release PRs
-# (head branch `release-*`) and PRs that only change docs, lockfiles, fonts,
-# images or build output (see the "Decide whether to review" step).
-#
-# Merge gate: the `gate` job sets commit status "Claude review / blockers" on
-# the PR head. It FAILS while the latest review found any BLOCKER or MAJOR,
-# until they are fixed or a developer signs off with the
-# `claude-blocker-accepted` label (say why in a PR comment). A new review with
-# BLOCKERs or MAJORs removes that label, so every set of findings gets its own
-# sign-off. Only problems the PR introduces or makes worse are BLOCKER/MAJOR;
-# pre-existing ones in touched code are reported as MINOR "(pre-existing)".
-# It FAILS OPEN: unreviewed PRs and reviews that did not complete (outage,
-# spend limit) pass, so an AI outage never freezes merges. It only blocks
-# merging once "Claude review / blockers" is a required status check.
-#
-# Auth: workload identity federation (GitHub OIDC), no API key anywhere. The
-# Anthropic federation rule matches only this workflow (`job_workflow_ref`)
-# on `pull_request` events in Wealthica repositories, so it cannot be used
-# from any other organization. Do NOT rename this file.
-#
-# Safety rails:
-# - same-repo PRs only
-# - read-only on contents; the only writes are the PR review (posted by the
-#   workflow, not by Claude), the commit status and labels
-# - no network/web tools, Bash limited to read-only git/gh commands
-# - a new push cancels the in-flight review of the same PR
+# Claude PR review for Wealthica's public SDK repositories; usage is in README.md.
+# Auth is GitHub OIDC and the federation rule is bound to this file path,
+# so do not rename this file or switch the trigger to pull_request_target.
 
 on:
   workflow_call:
@@ -90,18 +26,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    # Job-level, so an unrelated label (a skipped run) never cancels a review
-    # that is in progress.
+    # Job-level, so an unrelated label (a skipped run) never cancels a review in progress.
     concurrency:
       group: claude-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
 
-    # `labeled` only counts for the `claude-review` label; any other label
-    # (and any `unlabeled`) is ignored here - the gate job handles those.
-    # `claude-review` overrides draft and `skip-review`.
-    # Release PRs (head branch `release-*`, e.g. into `production`) carry
-    # changes already reviewed on their way into the default branch, so they
-    # are only reviewed on demand with the `claude-review` label.
+    # Same-repo PRs only. The `claude-review` label forces a review, including on
+    # drafts and `skip-review` PRs; any other label event is left to the gate job.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !startsWith(github.event.pull_request.head.ref, 'dependabot/') &&
@@ -111,13 +42,10 @@ jobs:
           github.event.action != 'labeled' &&
           github.event.action != 'unlabeled' &&
           github.event.pull_request.draft == false &&
-          !startsWith(github.event.pull_request.head.ref, 'release-') &&
           !contains(github.event.pull_request.labels.*.name, 'skip-review')
         )
       )
 
-    # Read by the gate job. `blockers`/`majors` are empty when the review did
-    # not run or returned no structured result.
     outputs:
       ran: ${{ steps.scope.outputs.review }}
       outcome: ${{ steps.review.outcome }}
@@ -125,7 +53,6 @@ jobs:
       majors: ${{ steps.count.outputs.majors }}
 
     steps:
-      # Fail with a clear message instead of an opaque auth error from the action.
       - name: Check federation config
         run: |
           if [ -z "$RULE_ID" ] || [ -z "$ORG_ID" ] || [ -z "$WORKSPACE_ID" ]; then
@@ -142,8 +69,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Path filter done here rather than with `paths-ignore`, which would also
-      # block an on-demand `claude-review` request on a docs-only PR.
+      # Path filter here rather than `paths-ignore`, so the `claude-review` label still works on docs-only PRs.
       - name: Decide whether to review
         id: scope
         run: |
@@ -155,14 +81,14 @@ jobs:
           review=false
           while IFS= read -r f; do
             case "$f" in
-              *.md|docs/*|LICENSE|yarn.lock|*/yarn.lock|package-lock.json|*/package-lock.json|\
-              pnpm-lock.yaml|*/pnpm-lock.yaml|Podfile.lock|*/Podfile.lock|\
-              *.png|*.jpg|*.jpeg|*.gif|*.svg|*.webp|*.ico|*.pdf|cdk.out/*|dist/*|ios/Pods/*|*.woff|*.woff2|*.ttf|*.jar) ;;
+              *.md|*.rst|docs/*|LICENSE|yarn.lock|*/yarn.lock|package-lock.json|*/package-lock.json|\
+              pnpm-lock.yaml|*/pnpm-lock.yaml|poetry.lock|*/poetry.lock|uv.lock|*/uv.lock|\
+              *.png|*.jpg|*.jpeg|*.gif|*.svg|*.webp|*.ico|*.pdf|dist/*|build/*) ;;
               *) review=true; break ;;
             esac
           done < <(git diff --name-only "origin/${BASE_REF}...HEAD")
           if [ "$review" = "false" ]; then
-            echo "Only docs, lockfiles or images changed - skipping review (add the claude-review label to force one)"
+            echo "Only docs, lockfiles, images or build output changed - skipping review (add the claude-review label to force one)"
           fi
           echo "review=$review" >> "$GITHUB_OUTPUT"
         env:
@@ -176,8 +102,6 @@ jobs:
         with:
           anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
           anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          # Names the workspace explicitly; without it the
-          # token exchange fails with `no_workspace`.
           anthropic_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
           allowed_bots: ${{ inputs.allowed_bots }}
@@ -187,18 +111,15 @@ jobs:
             BASE: ${{ github.event.pull_request.base.ref }}
 
             You are reviewing a pull request for the repository named in REPO above,
-            one of Wealthica's repositories (a wealth aggregation platform: Node.js
-            backends on MongoDB and MySQL, Vue and React Native apps, AWS CDK
-            infrastructure, connectors to financial institutions). The reviewers
-            have too much code to read in full. Your job is INSIGHT AND HIGHLIGHTS,
-            not a line-by-line review and not a restatement of the diff.
+            an open-source client SDK (JavaScript or Python) that third-party
+            developers install from npm or PyPI. The reviewers have too much code to
+            read in full. Your job is INSIGHT AND HIGHLIGHTS, not a line-by-line
+            review and not a restatement of the diff.
 
             Read `REVIEW.md` at the repo root first, if it exists: it says what this
             repository is and gives its own severity examples and priorities, which
             take priority over the generic lists below. Then read `CLAUDE.md` at the
-            repo root (and any `CLAUDE.md` in a directory the diff touches): its
-            security, logging, data and deploy rules are the project's own review
-            rules.
+            repo root (and any `CLAUDE.md` in a directory the diff touches), if any.
 
             Get the diff with `git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`
             and read surrounding code only where needed to judge impact. Read the PR
@@ -216,23 +137,23 @@ jobs:
             risk HIGH; any MAJOR makes it at least MEDIUM.
 
             **What this does** - 2-3 sentences, in plain language, of behaviour that
-            changes (not files that changed).
+            changes for SDK users (not files that changed).
 
             **Highlights** - at most 5 bullets, ordered by severity. Start each with
             its emoji and severity tag, then file:line, then why it matters, e.g.
             "🔴 **[MAJOR]** `src/file.js:42` - ...". Severity scale:
-            - ⛔ **[BLOCKER]** must be fixed before merge: data loss or corruption of
-              user or financial records, security hole, a new or changed log line
-              that can hold a credential, cookie, token, secret or personal data,
-              broken build or deploy, a crash on a common path, anything `REVIEW.md`
-              lists as a BLOCKER
-            - 🔴 **[MAJOR]** a real bug or risk on a less common path: unhandled edge
-              case, missing index on a large collection, missing test for risky
-              logic, unsafe migration, a breaking change to an API, event or message
-              contract that other services rely on, anything `REVIEW.md` lists as a
-              MAJOR
+            - ⛔ **[BLOCKER]** must be fixed before merge: security hole, a
+              credential, token, secret or personal data committed or exposed
+              (code, tests, fixtures, examples, logs, error messages), a broken
+              build or published package, a crash on a common path, anything
+              `REVIEW.md` lists as a BLOCKER
+            - 🔴 **[MAJOR]** a real bug or risk on a less common path: unhandled
+              edge case, a breaking change to the public API without a major version
+              bump, a new runtime dependency without a clear need, missing test for
+              risky logic, anything `REVIEW.md` lists as a MAJOR
             - 🟡 **[MINOR]** worth fixing but safe to merge: small correctness or
-              clarity issue, weak error message, narrow missing test
+              clarity issue, weak error message, narrow missing test, docs or types
+              out of date
             - ⚪ **[NIT]** at most ONE, and only when there is nothing above it;
               never style or formatting
             BLOCKERs AND MAJORs BOTH BLOCK THE MERGE until fixed or signed off by
@@ -240,50 +161,32 @@ jobs:
             worse, when you are confident and can name the concrete failure:
             - when unsure, use 🟡 **[MINOR]** and say "unsure"
             - a problem already on the base branch that the diff does not make
-              worse (e.g. in a function the PR touches) is 🟡 **[MINOR]**, with
-              "(pre-existing)" right after the tag, however serious it is; it is
-              reported so it can be fixed, but it does not block this PR
+              worse is 🟡 **[MINOR]**, with "(pre-existing)" right after the tag,
+              however serious it is; it is reported but does not block this PR
             Prioritise:
             - the repository's own priorities: everything `REVIEW.md` lists, in its
               order, comes before the generic items below
-            - data loss: anything that zeroes, nulls, overwrites or deletes user,
-              history, transaction, balance or position records, bulk updates or
-              deletes, and fallback defaults (e.g. `new Date()` when an array is
-              empty) that can trigger destructive paths - always flag these, even
-              when the happy path looks correct
-            - credentials, secrets and personal data in logs: logs are shipped to
-              shared tools (SigNoz, CloudWatch, Sentry) that several people read,
-              and pattern-based redaction there is best effort. For every added or
-              changed log line (`debug(`, `console.*`, a logger call, an error
-              message, an analytics event, a Slack or Pusher payload), ask what the
-              logged value can hold on every path, error paths included. It is a
-              BLOCKER if it can hold a user's password, PIN, security answer, OTP
-              or card number; a cookie, `Authorization` header or token; our API
-              key or client secret; or a person's name, email, phone, address or
-              date of birth (ids, account and institution names, and financial
-              values are fine). Look for what carries them without naming them:
-              request or response bodies, a whole headers object or request
-              options, a URL with its query string, a raw HTTP client error
-              (`console.error(err)`, `JSON.stringify(err)` on an axios error), a
-              whole user, task or API response object, and a new or upgraded
-              package whose own `debug` namespace prints its requests. Masking with
-              a regex, "only behind DEBUG", "temporary" and "for local debugging"
-              are not fixes: a merge deploys to staging and then production. The
-              same problem already in code the diff touches, on a line the diff
-              does not add or change, is 🟡 **[MINOR]** "(pre-existing)"
-            - correctness bugs and unhandled edge cases (nulls, empty arrays,
-              retries, concurrency, partial failure, timezones and currencies)
-            - security and privacy: authn/authz and ownership checks, injection
-              (SQL, Mongo operators in user input, XSS), SSRF, new public
-              endpoints, secrets in code, config or client bundles, IAM wildcards
-              and public exposure in infrastructure code
-            - data and infra: migrations (reversible? safe on big collections?),
-              new queries without a matching index, N+1 or unbounded queries,
-              compatibility between old and new versions during a deploy
-            - behaviour changes with no test coverage
+            - public API compatibility: removed or renamed exports, changed
+              signatures, defaults, return shapes, error types or events; check that
+              the version bump, changelog and type definitions match
+            - secrets and personal data: no real keys, tokens or user data anywhere
+              in the repo; logs, debug output and error messages must not include
+              credentials, `Authorization` headers, tokens or request and response
+              bodies that can carry them
+            - security: token storage and transport, URL and query building,
+              cross-origin messaging (origin checks), `eval` or dynamic code,
+              unsafe deserialisation, input that reaches a shell or file path
+            - dependencies: new or upgraded runtime dependencies, loose version
+              ranges, install scripts; the SDK's dependencies become its users'
+            - correctness: nulls, empty results, error handling and promise
+              rejections, retries, timeouts, pagination, timezones and currencies
+            - compatibility: supported Node, browser and Python versions, browser
+              bundle size, TypeScript definitions and Python type hints
+            - behaviour changes with no test coverage, and public API changes with
+              no README or example update
 
             **Please check by hand** - at most 3 concrete things a human should verify
-            that you could not (manual test steps, prod data assumptions, rollout order).
+            that you could not (manual test steps, compatibility, release steps).
 
             **Looks fine** - one line naming the parts you checked and found sound
             (e.g. "the refactor is mechanical", "tests cover the new branch").
@@ -313,11 +216,6 @@ jobs:
             `blockers` (number of **[BLOCKER]** highlights in it) and `majors`
             (number of **[MAJOR]** highlights in it). The counts must match the
             body: they decide whether the merge is blocked.
-          # Haiku, not Sonnet: Sonnet measured ~$0.09/review, ~$260/month at full
-          # PR volume, well over the workspace's $50 limit; Haiku is ~1/15 of that.
-          # Expect a shallower review - BLOCKERs and MAJORs still gate merges (WP-1128).
-          # Effort `high` (Haiku 5.5's default is `medium`): deeper review for a
-          # few more thinking tokens per run.
           claude_args: >-
             --model claude-haiku-5-5
             --effort high
@@ -326,13 +224,8 @@ jobs:
             --disallowedTools "WebFetch,WebSearch,Edit,Write,NotebookEdit"
             --json-schema '{"type":"object","properties":{"body":{"type":"string","minLength":1},"blockers":{"type":"integer","minimum":0},"majors":{"type":"integer","minimum":0}},"required":["body","blockers","majors"],"additionalProperties":false}'
 
-      # The gate's counts: the higher of Claude's own counts and the bullets of
-      # the review it wrote that open with a [BLOCKER]/[MAJOR] tag (after the
-      # emoji), so a miscount can never pass a finding the developer can see.
-      # A tag mentioned later in a bullet's text does not count.
-      # fromJSON in `env` is guarded: the runner evaluates a step's env before
-      # its `if`, so an unguarded fromJSON fails this step (and the job) when
-      # the review produced no output, e.g. on a docs-only PR.
+      # Gate counts = the higher of Claude's counts and the bullets that open with a tag.
+      # fromJSON is guarded because the runner evaluates `env` before `if`.
       - name: Count findings
         id: count
         if: steps.review.outcome == 'success' && steps.review.outputs.structured_output != ''
@@ -350,15 +243,11 @@ jobs:
           MODEL_BLOCKERS: ${{ steps.review.outputs.structured_output && fromJSON(steps.review.outputs.structured_output).blockers }}
           MODEL_MAJORS: ${{ steps.review.outputs.structured_output && fromJSON(steps.review.outputs.structured_output).majors }}
 
-      # Posts the review as a NEW PR review on every run (never edits an old
-      # one), numbered and tied to the reviewed commit. Body and header go
-      # through env and a file, never into the shell command line.
+      # Posts a NEW numbered review per run, pinned to the reviewed commit.
+      # Body and header go through env and a file, never the command line.
       - name: Post review
         if: steps.review.outcome == 'success' && steps.review.outputs.structured_output != ''
         run: |
-          # Number = earlier Claude reviews on this PR (as reviews, or as PR
-          # comments when posting a review failed) + 1. If a lookup fails the
-          # review is still posted (`|| true` keeps that true under pipefail).
           mine='.[] | select(.user.login == "github-actions[bot]" and ((.body // "") | startswith("## 🤖 Claude review #"))) | .id'
           n=$( (gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --jq "$mine" || true
                 gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --jq "$mine" || true) | wc -l | tr -d ' ')
@@ -369,17 +258,13 @@ jobs:
             printf '## 🤖 Claude review #%s · commit [%s](%s/commits/%s)\n\n' "$n" "\`$short\`" "$PR_URL" "$SHA"
             printf '%s\n' "$BODY"
           } > "$RUNNER_TEMP/review.md"
-          # GitHub caps a review body at 65536 characters. `iconv -c` drops a
-          # multi-byte character that the byte cut split in half.
+          # GitHub caps a review body at 65536 characters; `iconv -c` drops a split multi-byte character.
           if [ "$(wc -c < "$RUNNER_TEMP/review.md")" -gt 65000 ]; then
             head -c 64000 "$RUNNER_TEMP/review.md" | iconv -f UTF-8 -t UTF-8 -c > "$RUNNER_TEMP/review.trim" || true
             printf '\n\n_(truncated)_\n' >> "$RUNNER_TEMP/review.trim"
             mv "$RUNNER_TEMP/review.trim" "$RUNNER_TEMP/review.md"
           fi
-          # Also in the run summary, so the review is not lost if posting fails.
           cat "$RUNNER_TEMP/review.md" >> "$GITHUB_STEP_SUMMARY"
-          # Pinned to the reviewed commit with commit_id, so a push during
-          # posting cannot attach it to a newer commit.
           if ! jq -n --rawfile body "$RUNNER_TEMP/review.md" --arg sha "$SHA" \
                 '{commit_id: $sha, event: "COMMENT", body: $body}' |
               gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews" --input - --silent; then
@@ -393,8 +278,7 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
           BODY: ${{ steps.review.outputs.structured_output && fromJSON(steps.review.outputs.structured_output).body }}
 
-      # Remove the on-demand label even when the review fails, so adding it
-      # again is what triggers the next on-demand review.
+      # Removed even when the review fails, so adding it again triggers the next review.
       - name: Remove claude-review label
         if: always() && github.event.action == 'labeled'
         run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label claude-review
@@ -402,12 +286,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
 
-  # Merge gate: turns the latest review into commit status
-  # "Claude review / blockers" on the PR head. Runs on every event, including
-  # ones where the review was skipped (labels, drafts), and never calls
-  # Anthropic. BLOCKERs and MAJORs both fail it. The counts are kept in the
-  # status description ("blockers=N majors=M") so label changes can
-  # re-evaluate them without a new review.
+  # Turns the latest review into commit status "Claude review / blockers".
+  # Runs on every event and never calls Anthropic; the counts live in the
+  # status description so label changes can re-evaluate them.
   gate:
     name: Merge gate
     needs: review
@@ -417,8 +298,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Creates the review labels in the calling repository the first time;
-      # an existing label is left as it is.
       - name: Ensure review labels
         run: |
           gh label create skip-review --repo "$GITHUB_REPOSITORY" --color BFD4F2 \
@@ -440,7 +319,6 @@ jobs:
           }
           fix_hint="fix them, or sign off with the claude-blocker-accepted label"
 
-          # Sets the status for B blockers and M majors.
           decide() {
             local b="$1" m="$2"
             if [ $((b + m)) -eq 0 ]; then
@@ -453,15 +331,13 @@ jobs:
           }
 
           if [ "$RAN" = "true" ]; then
-            # A review ran in this event: use its result.
+            # Fails open: a review that did not complete never blocks.
             if [ "$OUTCOME" != "success" ] || ! [[ "$BLOCKERS" =~ ^[0-9]+$ ]] || ! [[ "$MAJORS" =~ ^[0-9]+$ ]]; then
               set_status success "Review did not complete - not blocking"
               exit 0
             fi
             if [ $((BLOCKERS + MAJORS)) -gt 0 ] && [ "$ACCEPTED" = "true" ]; then
-              # New findings need a new sign-off. A failed label removal must
-              # not stop the step before the status is written; the label is
-              # ignored for this result either way.
+              # New findings need a new sign-off.
               gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label claude-blocker-accepted ||
                 echo "::warning::Could not remove the claude-blocker-accepted label - remove it by hand"
               ACCEPTED=false
@@ -471,7 +347,6 @@ jobs:
           fi
 
           # No review in this event: re-evaluate the last result for this commit.
-          # Statuses written before MAJORs gated have no "majors=" (read as 0).
           prev=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/statuses" \
             --jq "[.[] | select(.context == \"$ctx\")][0].description // \"\"")
           if [[ "$prev" =~ blockers=([0-9]+) ]]; then
@@ -480,7 +355,6 @@ jobs:
             if [[ "$prev" =~ majors=([0-9]+) ]]; then m="${BASH_REMATCH[1]}"; fi
             decide "$b" "$m"
           elif [ -z "$prev" ]; then
-            # Draft, docs-only, skip-review or dependabot PR: never reviewed.
             set_status success "Not reviewed - not blocking"
           else
             echo "Keeping existing status: $prev"
