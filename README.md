@@ -1,8 +1,6 @@
 # claude-review-public
 
-The Claude PR review used by Wealthica's **public** repositories. A public repository can't call a workflow that lives in a private one, so this repository holds a public copy of our internal review workflow. The internal workflow is the source of truth, and this copy is synced from it when the review changes.
-
-It only runs for Wealthica repositories: the Anthropic federation rule behind it accepts nothing else.
+The Claude PR review used by Wealthica's **public** repositories.
 
 ## Turn it on in a public Wealthica repository
 
