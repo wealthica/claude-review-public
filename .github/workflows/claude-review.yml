@@ -316,8 +316,11 @@ jobs:
           # Haiku, not Sonnet: Sonnet measured ~$0.09/review, ~$260/month at full
           # PR volume, well over the workspace's $50 limit; Haiku is ~1/15 of that.
           # Expect a shallower review - BLOCKERs and MAJORs still gate merges (WP-1128).
+          # Effort `high` (Haiku 5.5's default is `medium`): deeper review for a
+          # few more thinking tokens per run.
           claude_args: >-
             --model claude-haiku-5-5
+            --effort high
             --max-turns 25
             --allowedTools "Read,Glob,Grep,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh pr diff:*)"
             --disallowedTools "WebFetch,WebSearch,Edit,Write,NotebookEdit"
